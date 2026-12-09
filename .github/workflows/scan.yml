@@ -1,19 +1,36 @@
 # Free timer for the @stakebbot_bot odds scanner on Vercel. Only pings it; the bot code is not here.
+# GitHub's own cron often runs late, so one long run waits for each exact 5-minute mark itself
+# (:00 :05 :10 ... :55). A fresh run starts every 30 min and replaces the old one, so a late or
+# skipped GitHub start never leaves a gap.
 name: scan
 on:
   schedule:
-    - cron: "*/5 * * * *"   # every 5 min (GitHub may run a few minutes late)
+    - cron: "*/30 * * * *"
     - cron: "0 3 1 * *"     # monthly keep-alive: GitHub pauses schedules after 60 days without commits
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: scan-timer
+  cancel-in-progress: true  # newest run takes over
 jobs:
   scan:
     if: github.event.schedule != '0 3 1 * *'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 340
     steps:
-      - run: curl -fsS -m 300 -o /dev/null -w "scan HTTP %{http_code} in %{time_total}s\n" "https://stakebbot.vercel.app/api/scan?key=${{ secrets.SCAN_SECRET }}"
+      - name: Scan at every exact 5-minute mark
+        env:
+          URL: https://stakebbot.vercel.app/api/scan?key=${{ secrets.SCAN_SECRET }}
+        run: |
+          end=$(( $(date +%s) + 330*60 ))
+          while [ "$(date +%s)" -lt "$end" ]; do
+            now=$(date +%s); next=$(( (now / 300 + 1) * 300 ))
+            sleep $(( next - now ))
+            # in the background, so a slow scan never delays the next mark
+            ( curl -sS -m 280 -o /dev/null -w "$(date -u +%H:%M:%S) scan HTTP %{http_code} in %{time_total}s\n" "$URL" || true ) &
+          done
+          wait
   keepalive:
     if: github.event.schedule == '0 3 1 * *'
     runs-on: ubuntu-latest
